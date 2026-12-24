@@ -29,7 +29,7 @@ if [ ! -f "$LIB" ]; then
   for dir in common/src decoder/core/src decoder/plus/src; do
     for f in "$SRC/$dir"/*.cpp; do
       echo "[openh264] $(basename "$f")"
-      $EMPP -O3 -DNDEBUG -pthread -s USE_PTHREADS=1 -Wno-everything \
+      $EMPP -O1 -DNDEBUG -pthread -s USE_PTHREADS=1 -Wno-everything \
         -I"$SRC/api/wels" -I"$SRC/common/inc" \
         -I"$SRC/decoder/core/inc" -I"$SRC/decoder/plus/inc" \
         -c "$f" -o "$LIBDIR/obj/$(basename "$f" .cpp).o"
@@ -40,7 +40,7 @@ fi
 
 # ---- Player ----------------------------------------------------------------
 mkdir -p "$OUT"
-$EMPP -std=gnu++14 -O3 -Wall \
+$EMPP -std=gnu++14 -O1 -Wall \
   -I"$ROOT/wasm/include" \
   -I"$SRC/api/wels" \
   "$ROOT/wasm/src/md5.cpp" \
