@@ -1,0 +1,115 @@
+
+name: Samsung Tizen 5.5 Diagnostic
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxml2
+
+      - name: Cache Samsung SDK
+        uses: actions/cache@v6
+        with:
+          path: ~/samsung-emsdk
+          key: samsung-emsdk-1.39.4.7-linux64
+
+      - name: Setup Samsung SDK
+        id: emsdk
+        run: |
+          echo "path=$(sh scripts/ci/setup-emsdk.sh "$HOME/samsung-emsdk")" >> "$GITHUB_OUTPUT"
+
+      - name: Compile diagnostic modules
+        env:
+          SAMSUNG_EMSDK: ${{ steps.emsdk.outputs.path }}
+        run: |
+          mkdir -p diagnostic
+
+          EM="$SAMSUNG_EMSDK/fastcomp/emscripten/em++.py"
+
+          cat > /tmp/basic.cpp <<'EOF'
+          #include <cstdio>
+          int main() {
+            printf("BASIC OK\n");
+            return 0;
+          }
+          EOF
+
+          cat > /tmp/atomic.cpp <<'EOF'
+          #include <atomic>
+          #include <cstdio>
+          std::atomic<int> counter(0);
+          int main() {
+            counter.fetch_add(1);
+            printf("ATOMIC OK: %d\n", counter.load());
+            return 0;
+          }
+          EOF
+
+          cat > /tmp/thread.cpp <<'EOF'
+          #include <pthread.h>
+          #include <cstdio>
+          void* worker(void*) {
+            printf("WORKER OK\n");
+            return nullptr;
+          }
+          int main() {
+            pthread_t t;
+            int rc = pthread_create(&t, nullptr, worker, nullptr);
+            printf("PTHREAD RESULT: %d\n", rc);
+            if (rc == 0) pthread_detach(t);
+            return rc;
+          }
+          EOF
+
+          python3 "$EM" /tmp/basic.cpp \
+            -O0 \
+            -o diagnostic/basic.js
+
+          python3 "$EM" /tmp/atomic.cpp \
+            -O0 -pthread -s USE_PTHREADS=1 \
+            -s PTHREAD_POOL_SIZE=1 \
+            -s TOTAL_MEMORY=16777216 \
+            -o diagnostic/atomic.js
+
+          python3 "$EM" /tmp/thread.cpp \
+            -O0 -pthread -s USE_PTHREADS=1 \
+            -s PTHREAD_POOL_SIZE=2 \
+            -s TOTAL_MEMORY=16777216 \
+            -s NO_EXIT_RUNTIME=1 \
+            -o diagnostic/thread.js
+
+      - name: Build Mosaico O0
+        env:
+          SAMSUNG_EMSDK: ${{ steps.emsdk.outputs.path }}
+        run: |
+          sed -i -E 's/-O[123s]/-O0/g' scripts/build.sh
+          sed -i 's/PTHREAD_POOL_SIZE=18/PTHREAD_POOL_SIZE=6/g' scripts/build.sh
+          rm -rf build/openh264
+          sh scripts/build.sh
+          mkdir -p diagnostic/mosaico-O0
+          cp app/wasm/* diagnostic/mosaico-O0/
+
+      - name: Upload diagnostic files
+        uses: actions/upload-artifact@v7
+        with:
+          name: samsung-diagnostic
+          path: diagnostic/
+          retention-days: 14
