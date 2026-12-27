@@ -1,0 +1,137 @@
+# Builds a software-only variant on an ephemeral checkout.
+name: Mosaico Lite - Tizen 5.5
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-lite:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxml2
+      - uses: actions/cache@v6
+        with:
+          path: ~/samsung-emsdk
+          key: samsung-emsdk-1.39.4.7-linux64
+      - name: Samsung Emscripten
+        id: emsdk
+        run: echo "path=$(sh scripts/ci/setup-emsdk.sh "$HOME/samsung-emsdk")" >> "$GITHUB_OUTPUT"
+      - name: Prepare H264-only player
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("wasm/src/player_main.cpp")
+          s = p.read_text()
+          def replace(old, new, count=1):
+              global s
+              if s.count(old) != count:
+                  raise SystemExit("Unexpected source: " + old)
+              s = s.replace(old, new)
+          def cut(start, end, new=""):
+              global s
+              if s.count(start) != 1:
+                  raise SystemExit("Unexpected start: " + start)
+              a = s.index(start)
+              b = s.index(end, a + len(start))
+              s = s[:a] + new + s[b:]
+
+          replace('#include "h265.hpp"\n', '')
+          replace('#include "native_player.hpp"\n', '')
+          replace('std::atomic<app::NativePlayer*> native{nullptr};', '')
+          cut('std::atomic<int> g_native_slot', 'void FinishSlotOnMain(')
+          cut('void FinishSlotOnMain(', 'struct SessionRequest {', '''void FinishSlotOnMain(int slot) {
+            render::ClearSlot(slot);
+            g_slots[slot].running = false;
+            EM_ASM({ if (Module.onStopped) Module.onStopped($0); }, slot);
+          }
+
+          ''')
+          cut('  const bool is_h265 =', '  std::string track_uri', '''  const bool is_h265 = false;
+            if (!video.found || video.codec != "H264") {
+              Fatal(slot, "codec_unsupported", video.codec);
+              return;
+            }
+
+          ''')
+          cut('  auto on_native =', '  bool economy =')
+          cut('    if (req.mode == Mode::kNative) {', '  if (is_h265) {', '''    on_software(au);
+            };
+          ''')
+          cut('  if (is_h265) {', '  int keepalive_s =', '''  {
+              auto* d = new h264::Depacketizer(video.payload_type, on_access_unit);
+              d->SetParameterSets(video.sps, video.pps);
+              depack.reset(d);
+            }
+
+          ''')
+          cut('  req->mode = mode ==', '  std::string error;', '''  (void)mode;
+            req->mode = Mode::kSoftware;
+            if (!render::Init()) {
+              delete req;
+              state.running = false;
+              return 0;
+            }
+
+          ''')
+          replace('    if (req->mode == Mode::kNative) g_native_slot = -1;', '', 2)
+          cut('  // Called from the main thread: if the network thread', '\n}', '')
+          for token in ('g_native_slot', 'app::NativePlayer', 'h265::', 'on_native'):
+              if token in s:
+                  raise SystemExit("Unexpected dependency: " + token)
+          p.write_text(s)
+
+          p = Path("wasm/include/soft_renderer.hpp")
+          s = p.read_text()
+          replace("constexpr int kMaxSlots = 16;", "constexpr int kMaxSlots = 2;")
+          p.write_text(s)
+
+          p = Path("scripts/build.sh")
+          s = p.read_text()
+          for name in ('h265.cpp', 'native_player.cpp', 'discovery.cpp', 'bench.cpp'):
+              lines = [line for line in s.splitlines(keepends=True) if '/wasm/src/' + name in line]
+              if len(lines) != 1:
+                  raise SystemExit("Unexpected build input: " + name)
+              s = s.replace(lines[0], '')
+          s, n = re.subn(r'(?<!\w)-O[0-3s](?!\w)', '-O1', s)
+          if n < 2:
+              raise SystemExit("Unexpected optimization flags")
+          s, n = re.subn(r'PTHREAD_POOL_SIZE=\d+', 'PTHREAD_POOL_SIZE=4', s)
+          if n != 1:
+              raise SystemExit("Unexpected worker pool flags")
+          s, n = re.subn(r'TOTAL_MEMORY=\d+', 'TOTAL_MEMORY=268435456', s)
+          if n != 1:
+              raise SystemExit("Unexpected memory flags")
+          p.write_text(s)
+          PY
+          git diff --stat
+      - name: Compile Mosaico Lite
+        env:
+          SAMSUNG_EMSDK: ${{ steps.emsdk.outputs.path }}
+        run: sh scripts/build.sh
+      - name: Assemble and verify artifact
+        shell: bash
+        run: |
+          mkdir -p lite-artifact/licenses
+          for f in player.js player.wasm player.js.mem player.worker.js; do
+            test -s "app/wasm/$f"
+            cp "app/wasm/$f" lite-artifact/
+          done
+          cp LICENSE NOTICE THIRD_PARTY_NOTICES.md CREDITS.md lite-artifact/licenses/
+          git rev-parse HEAD > lite-artifact/revision.txt
+          (cd lite-artifact && sha256sum player.js player.wasm player.js.mem player.worker.js > SHA256SUMS)
+          ls -lh lite-artifact/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mosaico-lite-wasm
+          path: lite-artifact/
+          if-no-files-found: error
+          retention-days: 14
