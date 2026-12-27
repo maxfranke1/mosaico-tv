@@ -113,7 +113,7 @@ jobs:
             media::VideoInfo info{}; app::NativePlayer p(0,info,10);
             p.Start(); media::AccessUnit au{}; p.Append(au,0,1); p.Interrupt(); return 0;
           }
-          ''',sources=['events.cpp','native_player.cpp'],flags=threads+tizen)
+          ''',sources=rtsp+['events.cpp','native_player.cpp'],flags=threads+tizen)
           build('webgl','WebGL: renderizador real', '''#include "soft_renderer.hpp"
           int main(){
             if(render::Init()) {
