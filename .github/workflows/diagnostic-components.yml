@@ -1,5 +1,5 @@
 # Diagnostic only. Uses the repository's Apache-2.0 source files and Samsung SDK.
-name: Samsung diagnostic components
+name: Samsung diagnostic component
 on:
   workflow_dispatch:
 permissions:
