@@ -122,7 +122,7 @@ jobs:
             }
             return 0;
           }
-          ''',sources=['events.cpp','soft_renderer.cpp'],flags=threads+tizen)
+          ''',sources=rtsp+['events.cpp','soft_renderer.cpp'],flags=threads+tizen)
           # Compile the same OpenH264 decoder translation units as scripts/build.sh.
           lib = work/'libopenh264dec.a'
           objs=[]
